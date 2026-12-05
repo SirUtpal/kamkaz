@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { createSession } from "@/lib/auth";
+import { buildAuthErrorResponse, createSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
 const loginSchema = z.object({
@@ -51,7 +51,25 @@ export async function POST(request: Request) {
       },
     });
 
-    if (!user || !user.isActive) {
+    if (!user) {
+      const totalUsers = await prisma.user.count();
+      if (totalUsers === 0) {
+        return NextResponse.json(
+          {
+            error:
+              "Database has 0 seeded users. Run npx prisma migrate deploy and npx prisma db seed against DATABASE_URL.",
+            code: "DATABASE_NOT_SEEDED",
+          },
+          { status: 503 }
+        );
+      }
+      return NextResponse.json(
+        { error: "Invalid email or password" },
+        { status: 401 }
+      );
+    }
+
+    if (!user.isActive) {
       return NextResponse.json(
         { error: "Invalid email or password" },
         { status: 401 }
@@ -89,9 +107,10 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error("Login error:", error);
-    return NextResponse.json(
-      { error: "Authentication service failed" },
-      { status: 500 }
+    const formatted = buildAuthErrorResponse(
+      error,
+      "Authentication service failed"
     );
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }

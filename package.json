@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev --webpack",
     "build": "prisma generate && next build --webpack",
+    "vercel-build": "prisma generate && prisma migrate deploy && npm run db:seed && next build --webpack",
     "start": "next start",
     "postinstall": "prisma generate",
     "lint": "eslint",

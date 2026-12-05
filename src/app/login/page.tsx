@@ -40,10 +40,11 @@ const ROLE_ICON: Record<
   SST_MEMBER: UserCheck,
 };
 
+const DEMO_MODE_ENV = process.env.NEXT_PUBLIC_DEMO_MODE?.trim().toLowerCase();
 const DEMO_ENABLED =
   process.env.NODE_ENV !== "production"
-    ? process.env.NEXT_PUBLIC_DEMO_MODE !== "false"
-    : process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+    ? DEMO_MODE_ENV !== "false"
+    : DEMO_MODE_ENV === "true";
 
 function LoginForm() {
   const router = useRouter();

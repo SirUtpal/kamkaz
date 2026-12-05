@@ -11,6 +11,7 @@ import {
 } from "@/lib/session";
 
 export { SESSION_COOKIE_NAME, SESSION_MAX_AGE_SECONDS };
+export { buildAuthErrorResponse, isDemoModeAllowed } from "@/lib/auth-helpers";
 
 /**
  * Signs a 7-day JWT session token and sets the HttpOnly session cookie.

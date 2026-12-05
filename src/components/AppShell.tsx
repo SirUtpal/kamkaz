@@ -140,10 +140,11 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
+const DEMO_MODE_ENV = process.env.NEXT_PUBLIC_DEMO_MODE?.trim().toLowerCase();
 const DEMO_ENABLED =
   process.env.NODE_ENV !== "production"
-    ? process.env.NEXT_PUBLIC_DEMO_MODE !== "false"
-    : process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+    ? DEMO_MODE_ENV !== "false"
+    : DEMO_MODE_ENV === "true";
 
 export function AppShell({
   user,
@@ -159,6 +160,7 @@ export function AppShell({
   const pathname = usePathname();
   const router = useRouter();
   const [switchingRole, setSwitchingRole] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [switcherSearch, setSwitcherSearch] = useState("");
@@ -324,6 +326,7 @@ export function AppShell({
   async function handleRoleSwitch(targetUserId: string) {
     if (targetUserId === user.id || switchingRole) return;
     setSwitchingRole(true);
+    setSwitchError(null);
     try {
       const res = await fetch("/api/auth/demo-switch", {
         method: "POST",
@@ -334,7 +337,12 @@ export function AppShell({
         setSwitcherOpen(false);
         setSwitcherSearch("");
         router.refresh();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setSwitchError(data.error ?? "Failed to switch demo role");
       }
+    } catch {
+      setSwitchError("Network error while switching demo role");
     } finally {
       setSwitchingRole(false);
     }
@@ -493,6 +501,7 @@ export function AppShell({
                       const next = !switcherOpen;
                       setSwitcherOpen(next);
                       if (next) {
+                        setSwitchError(null);
                         refreshSwitchableUsers();
                       }
                     }}
@@ -541,6 +550,14 @@ export function AppShell({
                           </button>
                         ))}
                       </div>
+                      {switchError && (
+                        <div
+                          role="alert"
+                          className="rounded border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700"
+                        >
+                          {switchError}
+                        </div>
+                      )}
                     </div>
 
                     <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">

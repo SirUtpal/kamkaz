@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { SystemRole } from "@prisma/client";
 import { z } from "zod";
-import { createSession } from "@/lib/auth";
+import {
+  buildAuthErrorResponse,
+  createSession,
+  isDemoModeAllowed,
+} from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
 const demoSwitchSchema = z
@@ -14,48 +18,57 @@ const demoSwitchSchema = z
     message: "One of email, userId, or role is required",
   });
 
-function isDemoSwitchAllowed(): boolean {
-  if (process.env.NEXT_PUBLIC_DEMO_MODE === "false") return false;
-  if (process.env.NEXT_PUBLIC_DEMO_MODE === "true") return true;
-  return process.env.NODE_ENV !== "production";
-}
-
 export async function GET() {
-  if (!isDemoSwitchAllowed()) {
+  if (!isDemoModeAllowed()) {
     return NextResponse.json(
-      { error: "Demo role switching is disabled in production" },
+      {
+        error:
+          "Demo role switching is disabled in production (set NEXT_PUBLIC_DEMO_MODE=true to enable).",
+      },
       { status: 403 }
     );
   }
 
-  const users = await prisma.user.findMany({
-    where: { isActive: true },
-    select: {
-      id: true,
-      employeeCode: true,
-      email: true,
-      name: true,
-      systemRole: true,
-      roleDefinition: {
-        select: { id: true, code: true, name: true, departmentOrTrack: true },
+  try {
+    const users = await prisma.user.findMany({
+      where: { isActive: true },
+      select: {
+        id: true,
+        employeeCode: true,
+        email: true,
+        name: true,
+        systemRole: true,
+        roleDefinition: {
+          select: { id: true, code: true, name: true, departmentOrTrack: true },
+        },
+        specialization: true,
+        designation: true,
+        primaryCentreId: true,
+        primaryCentre: {
+          select: { id: true, code: true, name: true },
+        },
       },
-      specialization: true,
-      designation: true,
-      primaryCentreId: true,
-      primaryCentre: {
-        select: { id: true, code: true, name: true },
-      },
-    },
-    orderBy: [{ employeeCode: "asc" }],
-  });
+      orderBy: [{ employeeCode: "asc" }],
+    });
 
-  return NextResponse.json({ users });
+    return NextResponse.json({ users });
+  } catch (error) {
+    console.error("Demo switch GET error:", error);
+    const formatted = buildAuthErrorResponse(
+      error,
+      "Failed to load demo accounts"
+    );
+    return NextResponse.json(formatted.body, { status: formatted.status });
+  }
 }
 
 export async function POST(request: Request) {
-  if (!isDemoSwitchAllowed()) {
+  if (!isDemoModeAllowed()) {
     return NextResponse.json(
-      { error: "Demo role switching is disabled in production" },
+      {
+        error:
+          "Demo role switching is disabled in production (set NEXT_PUBLIC_DEMO_MODE=true to enable).",
+      },
       { status: 403 }
     );
   }
@@ -107,8 +120,28 @@ export async function POST(request: Request) {
           });
 
     if (!targetUser) {
+      const totalUsers = await prisma.user.count();
+      if (totalUsers === 0) {
+        return NextResponse.json(
+          {
+            error:
+              "Database has 0 seeded users. Run npx prisma migrate deploy and npx prisma db seed against DATABASE_URL.",
+            code: "DATABASE_NOT_SEEDED",
+          },
+          { status: 404 }
+        );
+      }
+
+      const targetLabel = parsed.data.email
+        ? `email ${parsed.data.email.toLowerCase()}`
+        : parsed.data.role
+          ? `role ${parsed.data.role}`
+          : `userId ${parsed.data.userId}`;
       return NextResponse.json(
-        { error: "No active demo user found for that account" },
+        {
+          error: `No active demo user found for ${targetLabel}.`,
+          code: "DEMO_USER_NOT_FOUND",
+        },
         { status: 404 }
       );
     }
@@ -118,9 +151,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ user: targetUser });
   } catch (error) {
     console.error("Demo switch error:", error);
-    return NextResponse.json(
-      { error: "Failed to switch demo role" },
-      { status: 500 }
+    const formatted = buildAuthErrorResponse(
+      error,
+      "Failed to switch demo role"
     );
+    return NextResponse.json(formatted.body, { status: formatted.status });
   }
 }

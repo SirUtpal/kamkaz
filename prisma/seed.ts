@@ -3,35 +3,6 @@ import bcrypt from "bcryptjs";
 
 const prisma = new PrismaClient();
 
-async function clearDatabase() {
-  await prisma.alert.deleteMany();
-  await prisma.taskAuditLog.deleteMany();
-  await prisma.timesheet.deleteMany();
-  await prisma.taskAssignee.deleteMany();
-  await prisma.taskSkill.deleteMany();
-  await prisma.task.deleteMany();
-  await prisma.autoApprovalRule.deleteMany();
-  await prisma.leave.deleteMany();
-  await prisma.holiday.deleteMany();
-  await prisma.userSkill.deleteMany();
-  await prisma.skill.deleteMany();
-  await prisma.teamMembership.deleteMany();
-
-  await prisma.orgUnit.updateMany({
-    data: { leadId: null, parentId: null },
-  });
-  await prisma.user.updateMany({
-    data: { managerId: null, primaryCentreId: null, roleDefinitionId: null },
-  });
-  await prisma.roleDefinition.updateMany({
-    data: { parentRoleId: null },
-  });
-
-  await prisma.orgUnit.deleteMany();
-  await prisma.user.deleteMany();
-  await prisma.roleDefinition.deleteMany();
-}
-
 const CENTRES: Array<{
   code: string;
   slug: string;
@@ -123,8 +94,9 @@ const BTECH_DOMAIN_FACULTIES: Array<{
 ];
 
 async function main() {
-  console.log("Resetting and seeding clean PW-IOI 4-Centre replicated workspace...");
-  await clearDatabase();
+  console.log(
+    "Idempotently seeding PW-IOI 4-Centre replicated workspace (preserving existing operational data)..."
+  );
 
   const passwordHash = await bcrypt.hash("Password123!", 10);
 
@@ -226,18 +198,28 @@ async function main() {
   ];
 
   for (const r of roleTreeSpecs) {
-    const created = await prisma.roleDefinition.create({
-      data: {
+    const parentRoleId = r.parentCode ? roleDefsByCode[r.parentCode] : null;
+    const upserted = await prisma.roleDefinition.upsert({
+      where: { code: r.code },
+      create: {
         code: r.code,
         name: r.name,
         basePermission: r.basePermission,
-        parentRoleId: r.parentCode ? roleDefsByCode[r.parentCode] : null,
+        parentRoleId,
+        departmentOrTrack: r.departmentOrTrack,
+        specialization: r.specialization,
+        isSystem: r.isSystem,
+      },
+      update: {
+        name: r.name,
+        basePermission: r.basePermission,
+        parentRoleId,
         departmentOrTrack: r.departmentOrTrack,
         specialization: r.specialization,
         isSystem: r.isSystem,
       },
     });
-    roleDefsByCode[r.code] = created.id;
+    roleDefsByCode[r.code] = upserted.id;
   }
 
   // =========================================================================
@@ -257,26 +239,152 @@ async function main() {
   ];
 
   for (const [name, category] of skillSpecs) {
-    const created = await prisma.skill.create({ data: { name, category } });
-    skillsByName[name] = created.id;
+    const upserted = await prisma.skill.upsert({
+      where: { name },
+      create: { name, category },
+      update: { category },
+    });
+    skillsByName[name] = upserted.id;
   }
 
   // =========================================================================
   // 3. GLOBAL ROOT + REPLICATED 4-CENTRE ORG HIERARCHY & ACCOUNTS
   // =========================================================================
-  const rootOrg = await prisma.orgUnit.create({
-    data: {
-      code: "ORG-PWIOI",
-      name: "PW-IOI",
-      type: OrgUnitType.ORGANIZATION,
-      parentId: null,
-      description: "Physics Wallah Institute of Innovation — National Network",
-    },
+  async function upsertOrgUnit(input: {
+    code: string;
+    name: string;
+    type: OrgUnitType;
+    parentId: string | null;
+    description: string;
+    leadId?: string | null;
+  }) {
+    return prisma.orgUnit.upsert({
+      where: { code: input.code },
+      create: {
+        code: input.code,
+        name: input.name,
+        type: input.type,
+        parentId: input.parentId,
+        description: input.description,
+        ...(input.leadId !== undefined ? { leadId: input.leadId } : {}),
+      },
+      update: {
+        name: input.name,
+        type: input.type,
+        parentId: input.parentId,
+        description: input.description,
+        ...(input.leadId !== undefined ? { leadId: input.leadId } : {}),
+      },
+    });
+  }
+
+  const rootOrg = await upsertOrgUnit({
+    code: "ORG-PWIOI",
+    name: "PW-IOI",
+    type: OrgUnitType.ORGANIZATION,
+    parentId: null,
+    description: "Physics Wallah Institute of Innovation — National Network",
   });
 
+  const existingEmployeeCodes = new Set(
+    (await prisma.user.findMany({ select: { employeeCode: true } })).map(
+      (u) => u.employeeCode
+    )
+  );
   let nextEmpNumber = 1;
   const formatEmpCode = () =>
     `PW-${String(nextEmpNumber++).padStart(3, "0")}`;
+
+  const allocateEmployeeCode = (preferred: string): string => {
+    if (!existingEmployeeCodes.has(preferred)) {
+      existingEmployeeCodes.add(preferred);
+      return preferred;
+    }
+    while (
+      existingEmployeeCodes.has(`PW-${String(nextEmpNumber).padStart(3, "0")}`)
+    ) {
+      nextEmpNumber++;
+    }
+    const code = `PW-${String(nextEmpNumber++).padStart(3, "0")}`;
+    existingEmployeeCodes.add(code);
+    return code;
+  };
+
+  async function upsertSeedUser(input: {
+    preferredCode: string;
+    email: string;
+    name: string;
+    systemRole: SystemRole;
+    roleDefinitionId: string;
+    specialization: string;
+    designation: string;
+    primaryCentreId: string | null;
+    managerId: string | null;
+  }) {
+    const existing = await prisma.user.findUnique({
+      where: { email: input.email },
+      select: { id: true },
+    });
+
+    if (existing) {
+      return prisma.user.update({
+        where: { id: existing.id },
+        data: {
+          name: input.name,
+          passwordHash,
+          systemRole: input.systemRole,
+          roleDefinitionId: input.roleDefinitionId,
+          specialization: input.specialization,
+          designation: input.designation,
+          isActive: true,
+          dailyCapacityHours: 8.0,
+          workingDays: [1, 2, 3, 4, 5],
+          primaryCentreId: input.primaryCentreId,
+          managerId: input.managerId,
+        },
+      });
+    }
+
+    return prisma.user.create({
+      data: {
+        employeeCode: allocateEmployeeCode(input.preferredCode),
+        email: input.email,
+        name: input.name,
+        passwordHash,
+        systemRole: input.systemRole,
+        roleDefinitionId: input.roleDefinitionId,
+        specialization: input.specialization,
+        designation: input.designation,
+        isActive: true,
+        dailyCapacityHours: 8.0,
+        workingDays: [1, 2, 3, 4, 5],
+        primaryCentreId: input.primaryCentreId,
+        managerId: input.managerId,
+      },
+    });
+  }
+
+  async function upsertPrimaryMembership(
+    userId: string,
+    orgUnitId: string,
+    roleInTeam: string
+  ) {
+    await prisma.teamMembership.upsert({
+      where: { userId_orgUnitId: { userId, orgUnitId } },
+      create: {
+        userId,
+        orgUnitId,
+        allocationPercent: 100,
+        isPrimary: true,
+        roleInTeam,
+      },
+      update: {
+        allocationPercent: 100,
+        isPrimary: true,
+        roleInTeam,
+      },
+    });
+  }
 
   async function assignUserSkills(
     userId: string,
@@ -285,39 +393,28 @@ async function main() {
     for (const [skillName, proficiency] of entries) {
       const skillId = skillsByName[skillName];
       if (!skillId) continue;
-      await prisma.userSkill.create({
-        data: { userId, skillId, proficiency },
+      await prisma.userSkill.upsert({
+        where: { userId_skillId: { userId, skillId } },
+        create: { userId, skillId, proficiency },
+        update: { proficiency },
       });
     }
   }
 
   // Global Academic Head (PW-001)
-  const academicHead = await prisma.user.create({
-    data: {
-      employeeCode: formatEmpCode(),
-      email: "academic.head@pwioi.edu",
-      name: "Academic Head",
-      passwordHash,
-      systemRole: SystemRole.ACADEMIC_HEAD,
-      roleDefinitionId: roleDefsByCode["ROLE-ACAD-HEAD"],
-      specialization: "Global Academic Governance",
-      designation: "Academic Head — PW-IOI Global",
-      dailyCapacityHours: 8.0,
-      workingDays: [1, 2, 3, 4, 5],
-      primaryCentreId: null,
-      managerId: null,
-    },
+  const academicHead = await upsertSeedUser({
+    preferredCode: formatEmpCode(),
+    email: "academic.head@pwioi.edu",
+    name: "Academic Head",
+    systemRole: SystemRole.ACADEMIC_HEAD,
+    roleDefinitionId: roleDefsByCode["ROLE-ACAD-HEAD"],
+    specialization: "Global Academic Governance",
+    designation: "Academic Head — PW-IOI Global",
+    primaryCentreId: null,
+    managerId: null,
   });
 
-  await prisma.teamMembership.create({
-    data: {
-      userId: academicHead.id,
-      orgUnitId: rootOrg.id,
-      allocationPercent: 100,
-      isPrimary: true,
-      roleInTeam: "Academic Head",
-    },
-  });
+  await upsertPrimaryMembership(academicHead.id, rootOrg.id, "Academic Head");
 
   await prisma.orgUnit.update({
     where: { id: rootOrg.id },
@@ -326,32 +423,25 @@ async function main() {
 
   // Replicate identical structure inside each of the 4 Centres
   for (const centre of CENTRES) {
-    const centreUnit = await prisma.orgUnit.create({
-      data: {
-        code: `CTR-${centre.code}`,
-        name: centre.name,
-        type: OrgUnitType.CENTRE,
-        parentId: rootOrg.id,
-        description: centre.description,
-      },
+    const centreUnit = await upsertOrgUnit({
+      code: `CTR-${centre.code}`,
+      name: centre.name,
+      type: OrgUnitType.CENTRE,
+      parentId: rootOrg.id,
+      description: centre.description,
     });
 
     // 1. Centre Director (reports directly to Academic Head)
-    const director = await prisma.user.create({
-      data: {
-        employeeCode: formatEmpCode(),
-        email: `director.${centre.slug}@pwioi.edu`,
-        name: `Director — ${centre.name}`,
-        passwordHash,
-        systemRole: SystemRole.DIRECTOR,
-        roleDefinitionId: roleDefsByCode["ROLE-DIRECTOR"],
-        specialization: "Centre Leadership",
-        designation: `Centre Director — ${centre.name}`,
-        dailyCapacityHours: 8.0,
-        workingDays: [1, 2, 3, 4, 5],
-        primaryCentreId: centreUnit.id,
-        managerId: academicHead.id,
-      },
+    const director = await upsertSeedUser({
+      preferredCode: formatEmpCode(),
+      email: `director.${centre.slug}@pwioi.edu`,
+      name: `Director — ${centre.name}`,
+      systemRole: SystemRole.DIRECTOR,
+      roleDefinitionId: roleDefsByCode["ROLE-DIRECTOR"],
+      specialization: "Centre Leadership",
+      designation: `Centre Director — ${centre.name}`,
+      primaryCentreId: centreUnit.id,
+      managerId: academicHead.id,
     });
 
     await prisma.orgUnit.update({
@@ -359,85 +449,62 @@ async function main() {
       data: { leadId: director.id },
     });
 
-    await prisma.teamMembership.create({
-      data: {
-        userId: director.id,
-        orgUnitId: centreUnit.id,
-        allocationPercent: 100,
-        isPrimary: true,
-        roleInTeam: "Centre Director",
-      },
-    });
+    await upsertPrimaryMembership(director.id, centreUnit.id, "Centre Director");
 
     // Verticals under this Centre
-    const btechUnit = await prisma.orgUnit.create({
-      data: {
-        code: `UNIT-${centre.code}-BTECH`,
-        name: `B.Tech Academics — ${centre.name}`,
-        type: OrgUnitType.VERTICAL,
-        parentId: centreUnit.id,
-        description: `${centre.name} B.Tech Core Curriculum & 5 Domain Faculties`,
-      },
+    const btechUnit = await upsertOrgUnit({
+      code: `UNIT-${centre.code}-BTECH`,
+      name: `B.Tech Academics — ${centre.name}`,
+      type: OrgUnitType.VERTICAL,
+      parentId: centreUnit.id,
+      description: `${centre.name} B.Tech Core Curriculum & 5 Domain Faculties`,
     });
 
-    const coordUnit = await prisma.orgUnit.create({
-      data: {
-        code: `UNIT-${centre.code}-COORD`,
-        name: `Academic Coordination — ${centre.name}`,
-        type: OrgUnitType.VERTICAL,
-        parentId: centreUnit.id,
-        description: `${centre.name} Academic Operations & Scheduling`,
-      },
+    const coordUnit = await upsertOrgUnit({
+      code: `UNIT-${centre.code}-COORD`,
+      name: `Academic Coordination — ${centre.name}`,
+      type: OrgUnitType.VERTICAL,
+      parentId: centreUnit.id,
+      description: `${centre.name} Academic Operations & Scheduling`,
     });
 
-    const facilityUnit = await prisma.orgUnit.create({
-      data: {
-        code: `UNIT-${centre.code}-FAC`,
-        name: `Facilities & Operations — ${centre.name}`,
-        type: OrgUnitType.VERTICAL,
-        parentId: centreUnit.id,
-        description: `${centre.name} Campus Infrastructure & Lab Operations`,
-      },
+    const facilityUnit = await upsertOrgUnit({
+      code: `UNIT-${centre.code}-FAC`,
+      name: `Facilities & Operations — ${centre.name}`,
+      type: OrgUnitType.VERTICAL,
+      parentId: centreUnit.id,
+      description: `${centre.name} Campus Infrastructure & Lab Operations`,
     });
 
-    const pwSkillsUnit = await prisma.orgUnit.create({
-      data: {
-        code: `UNIT-${centre.code}-PWSKILLS`,
-        name: `PW Skills — ${centre.name}`,
-        type: OrgUnitType.VERTICAL,
-        parentId: centreUnit.id,
-        leadId: director.id,
-        description: `${centre.name} PW Skills Team (Full Stack Development & Data Analytics)`,
-      },
+    const pwSkillsUnit = await upsertOrgUnit({
+      code: `UNIT-${centre.code}-PWSKILLS`,
+      name: `PW Skills — ${centre.name}`,
+      type: OrgUnitType.VERTICAL,
+      parentId: centreUnit.id,
+      leadId: director.id,
+      description: `${centre.name} PW Skills Team (Full Stack Development & Data Analytics)`,
     });
 
-    const sstUnit = await prisma.orgUnit.create({
-      data: {
-        code: `UNIT-${centre.code}-SST`,
-        name: `SST Team — ${centre.name}`,
-        type: OrgUnitType.VERTICAL,
-        parentId: centreUnit.id,
-        leadId: director.id,
-        description: `${centre.name} Student Success Team (2 Members)`,
-      },
+    const sstUnit = await upsertOrgUnit({
+      code: `UNIT-${centre.code}-SST`,
+      name: `SST Team — ${centre.name}`,
+      type: OrgUnitType.VERTICAL,
+      parentId: centreUnit.id,
+      leadId: director.id,
+      description: `${centre.name} Student Success Team (2 Members)`,
     });
 
     // 2a. HOD (reports to Centre Director)
-    const hod = await prisma.user.create({
-      data: {
-        employeeCode: formatEmpCode(),
-        email: `hod.${centre.slug}@pwioi.edu`,
-        name: `HOD — ${centre.name}`,
-        passwordHash,
-        systemRole: SystemRole.HOD,
-        roleDefinitionId: roleDefsByCode["ROLE-HOD"],
-        specialization: "B.Tech Academics",
-        designation: `HOD — ${centre.name}`,
-        dailyCapacityHours: 8.0,
-        workingDays: [1, 2, 3, 4, 5],
-        primaryCentreId: centreUnit.id,
-        managerId: director.id,
-      },
+    const hod = await upsertSeedUser({
+      preferredCode: formatEmpCode(),
+      email: `hod.${centre.slug}@pwioi.edu`,
+      name: `HOD — ${centre.name}`,
+      systemRole: SystemRole.HOD,
+      roleDefinitionId: roleDefsByCode["ROLE-HOD"],
+      specialization: "B.Tech Academics",
+      designation: `HOD — ${centre.name}`,
+      primaryCentreId: centreUnit.id,
+      managerId: director.id,
     });
 
     await prisma.orgUnit.update({
@@ -445,36 +512,23 @@ async function main() {
       data: { leadId: hod.id },
     });
 
-    await prisma.teamMembership.create({
-      data: {
-        userId: hod.id,
-        orgUnitId: btechUnit.id,
-        allocationPercent: 100,
-        isPrimary: true,
-        roleInTeam: "Head of Department",
-      },
-    });
+    await upsertPrimaryMembership(hod.id, btechUnit.id, "Head of Department");
     await assignUserSkills(hod.id, [
       ["DSA", 5],
       ["Teaching & Pedagogy", 5],
     ]);
 
     // 2b. Academic Coordinator (reports to Centre Director)
-    const coordinator = await prisma.user.create({
-      data: {
-        employeeCode: formatEmpCode(),
-        email: `coordinator.${centre.slug}@pwioi.edu`,
-        name: `Academic Coordinator — ${centre.name}`,
-        passwordHash,
-        systemRole: SystemRole.ACADEMIC_COORDINATOR,
-        roleDefinitionId: roleDefsByCode["ROLE-COORDINATOR"],
-        specialization: "Academic Scheduling & Coordination",
-        designation: `Academic Coordinator — ${centre.name}`,
-        dailyCapacityHours: 8.0,
-        workingDays: [1, 2, 3, 4, 5],
-        primaryCentreId: centreUnit.id,
-        managerId: director.id,
-      },
+    const coordinator = await upsertSeedUser({
+      preferredCode: formatEmpCode(),
+      email: `coordinator.${centre.slug}@pwioi.edu`,
+      name: `Academic Coordinator — ${centre.name}`,
+      systemRole: SystemRole.ACADEMIC_COORDINATOR,
+      roleDefinitionId: roleDefsByCode["ROLE-COORDINATOR"],
+      specialization: "Academic Scheduling & Coordination",
+      designation: `Academic Coordinator — ${centre.name}`,
+      primaryCentreId: centreUnit.id,
+      managerId: director.id,
     });
 
     await prisma.orgUnit.update({
@@ -482,33 +536,24 @@ async function main() {
       data: { leadId: coordinator.id },
     });
 
-    await prisma.teamMembership.create({
-      data: {
-        userId: coordinator.id,
-        orgUnitId: coordUnit.id,
-        allocationPercent: 100,
-        isPrimary: true,
-        roleInTeam: "Academic Coordinator",
-      },
-    });
+    await upsertPrimaryMembership(
+      coordinator.id,
+      coordUnit.id,
+      "Academic Coordinator"
+    );
     await assignUserSkills(coordinator.id, [["Teaching & Pedagogy", 4]]);
 
     // 2c. Facility Manager (reports to Centre Director)
-    const facilityMgr = await prisma.user.create({
-      data: {
-        employeeCode: formatEmpCode(),
-        email: `facility.${centre.slug}@pwioi.edu`,
-        name: `Facility Manager — ${centre.name}`,
-        passwordHash,
-        systemRole: SystemRole.FACILITY_MANAGER,
-        roleDefinitionId: roleDefsByCode["ROLE-FACILITY-MGR"],
-        specialization: "Campus Facilities & Labs",
-        designation: `Facility Manager — ${centre.name}`,
-        dailyCapacityHours: 8.0,
-        workingDays: [1, 2, 3, 4, 5],
-        primaryCentreId: centreUnit.id,
-        managerId: director.id,
-      },
+    const facilityMgr = await upsertSeedUser({
+      preferredCode: formatEmpCode(),
+      email: `facility.${centre.slug}@pwioi.edu`,
+      name: `Facility Manager — ${centre.name}`,
+      systemRole: SystemRole.FACILITY_MANAGER,
+      roleDefinitionId: roleDefsByCode["ROLE-FACILITY-MGR"],
+      specialization: "Campus Facilities & Labs",
+      designation: `Facility Manager — ${centre.name}`,
+      primaryCentreId: centreUnit.id,
+      managerId: director.id,
     });
 
     await prisma.orgUnit.update({
@@ -516,15 +561,11 @@ async function main() {
       data: { leadId: facilityMgr.id },
     });
 
-    await prisma.teamMembership.create({
-      data: {
-        userId: facilityMgr.id,
-        orgUnitId: facilityUnit.id,
-        allocationPercent: 100,
-        isPrimary: true,
-        roleInTeam: "Facility Manager",
-      },
-    });
+    await upsertPrimaryMembership(
+      facilityMgr.id,
+      facilityUnit.id,
+      "Facility Manager"
+    );
     await assignUserSkills(facilityMgr.id, [["Facilities & Operations", 5]]);
 
     // 2d. PW Skills Team (2 Members, both reporting to Centre Director)
@@ -549,32 +590,23 @@ async function main() {
     ];
 
     for (const member of pwSkillsMembers) {
-      const created = await prisma.user.create({
-        data: {
-          employeeCode: formatEmpCode(),
-          email: `${member.emailPrefix}.${centre.slug}@pwioi.edu`,
-          name: member.name,
-          passwordHash,
-          systemRole: SystemRole.FACULTY,
-          roleDefinitionId: roleDefsByCode["ROLE-PWSKILLS-FACULTY"],
-          specialization: member.specialization,
-          designation: member.name,
-          dailyCapacityHours: 8.0,
-          workingDays: [1, 2, 3, 4, 5],
-          primaryCentreId: centreUnit.id,
-          managerId: director.id,
-        },
+      const upserted = await upsertSeedUser({
+        preferredCode: formatEmpCode(),
+        email: `${member.emailPrefix}.${centre.slug}@pwioi.edu`,
+        name: member.name,
+        systemRole: SystemRole.FACULTY,
+        roleDefinitionId: roleDefsByCode["ROLE-PWSKILLS-FACULTY"],
+        specialization: member.specialization,
+        designation: member.name,
+        primaryCentreId: centreUnit.id,
+        managerId: director.id,
       });
-      await prisma.teamMembership.create({
-        data: {
-          userId: created.id,
-          orgUnitId: pwSkillsUnit.id,
-          allocationPercent: 100,
-          isPrimary: true,
-          roleInTeam: "PW Skills Team Member",
-        },
-      });
-      await assignUserSkills(created.id, member.skills);
+      await upsertPrimaryMembership(
+        upserted.id,
+        pwSkillsUnit.id,
+        "PW Skills Team Member"
+      );
+      await assignUserSkills(upserted.id, member.skills);
     }
 
     // 2e. SST Team (2 Members, both reporting to Centre Director)
@@ -587,66 +619,44 @@ async function main() {
     ];
 
     for (const member of sstMembers) {
-      const created = await prisma.user.create({
-        data: {
-          employeeCode: formatEmpCode(),
-          email: `sst.member${member.idx}.${centre.slug}@pwioi.edu`,
-          name: `SST Member ${member.idx} — ${centre.name}`,
-          passwordHash,
-          systemRole: SystemRole.SST_MEMBER,
-          roleDefinitionId: roleDefsByCode["ROLE-SST-MEMBER"],
-          specialization: member.specialization,
-          designation: `SST Member ${member.idx} — ${centre.name}`,
-          dailyCapacityHours: 8.0,
-          workingDays: [1, 2, 3, 4, 5],
-          primaryCentreId: centreUnit.id,
-          managerId: director.id,
-        },
+      const upserted = await upsertSeedUser({
+        preferredCode: formatEmpCode(),
+        email: `sst.member${member.idx}.${centre.slug}@pwioi.edu`,
+        name: `SST Member ${member.idx} — ${centre.name}`,
+        systemRole: SystemRole.SST_MEMBER,
+        roleDefinitionId: roleDefsByCode["ROLE-SST-MEMBER"],
+        specialization: member.specialization,
+        designation: `SST Member ${member.idx} — ${centre.name}`,
+        primaryCentreId: centreUnit.id,
+        managerId: director.id,
       });
-      await prisma.teamMembership.create({
-        data: {
-          userId: created.id,
-          orgUnitId: sstUnit.id,
-          allocationPercent: 100,
-          isPrimary: true,
-          roleInTeam: `SST Member ${member.idx}`,
-        },
-      });
-      await assignUserSkills(created.id, [["Student Success & SST", 5]]);
+      await upsertPrimaryMembership(
+        upserted.id,
+        sstUnit.id,
+        `SST Member ${member.idx}`
+      );
+      await assignUserSkills(upserted.id, [["Student Success & SST", 5]]);
     }
 
     // 3. 5 Domain Faculties (all 5 reporting directly to Centre HOD)
     for (const fac of BTECH_DOMAIN_FACULTIES) {
-      const created = await prisma.user.create({
-        data: {
-          employeeCode: formatEmpCode(),
-          email: `faculty.${fac.slug}.${centre.slug}@pwioi.edu`,
-          name: `${fac.title} — ${centre.name}`,
-          passwordHash,
-          systemRole: SystemRole.FACULTY,
-          roleDefinitionId: roleDefsByCode["ROLE-FACULTY"],
-          specialization: fac.specialization,
-          designation: `${fac.title} — ${centre.name}`,
-          dailyCapacityHours: 8.0,
-          workingDays: [1, 2, 3, 4, 5],
-          primaryCentreId: centreUnit.id,
-          managerId: hod.id,
-        },
+      const upserted = await upsertSeedUser({
+        preferredCode: formatEmpCode(),
+        email: `faculty.${fac.slug}.${centre.slug}@pwioi.edu`,
+        name: `${fac.title} — ${centre.name}`,
+        systemRole: SystemRole.FACULTY,
+        roleDefinitionId: roleDefsByCode["ROLE-FACULTY"],
+        specialization: fac.specialization,
+        designation: `${fac.title} — ${centre.name}`,
+        primaryCentreId: centreUnit.id,
+        managerId: hod.id,
       });
-      await prisma.teamMembership.create({
-        data: {
-          userId: created.id,
-          orgUnitId: btechUnit.id,
-          allocationPercent: 100,
-          isPrimary: true,
-          roleInTeam: fac.title,
-        },
-      });
-      await assignUserSkills(created.id, fac.skills);
+      await upsertPrimaryMembership(upserted.id, btechUnit.id, fac.title);
+      await assignUserSkills(upserted.id, fac.skills);
     }
   }
 
-  console.log("Phase 9 replicated 4-centre clean seed complete:", {
+  console.log("Idempotent PW-IOI 4-centre seed complete:", {
     roleDefinitions: await prisma.roleDefinition.count(),
     orgUnits: await prisma.orgUnit.count(),
     users: await prisma.user.count(),
