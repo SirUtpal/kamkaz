@@ -1,0 +1,482 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Supports local PostgreSQL 16 as well as Vercel Marketplace Postgres
+// (Prisma Postgres / Neon) via a single DATABASE_URL connection string.
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum SystemRole {
+  ACADEMIC_HEAD
+  DIRECTOR
+  HOD
+  ACADEMIC_COORDINATOR
+  FACULTY
+  FACILITY_MANAGER
+  SST_MEMBER
+}
+
+enum OrgUnitType {
+  ORGANIZATION
+  CENTRE
+  VERTICAL
+  SUB_VERTICAL
+  DEPARTMENT
+  TEAM
+  SUB_TEAM
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  IN_REVIEW
+  BLOCKED
+  COMPLETED
+  CANCELLED
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum LeaveType {
+  ANNUAL
+  SICK
+  CASUAL
+  UNPAID
+  OTHER
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum TimesheetStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+enum AlertType {
+  OVERLOAD
+  DEADLINE_RISK
+  TASK_OVERDUE
+  TIMESHEET_PENDING
+  LEAVE_CONFLICT
+  LEVEL_2_ESCALATION
+  EXTERNAL_TASK_APPROVAL
+}
+
+enum TaskType {
+  TEACHING
+  QUESTION_PAPER
+  INVIGILATION
+  TECH_RELATED
+  STUDENT_QUERY
+  OTHERS
+}
+
+enum TaskApprovalStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+}
+
+enum AlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+// ==========================================
+// USERS & MATRIX ORGANIZATIONAL HIERARCHY
+// ==========================================
+
+model RoleDefinition {
+  id                String           @id @default(cuid())
+  name              String           @unique
+  code              String           @unique
+  basePermission    SystemRole
+  parentRoleId      String?
+  parentRole        RoleDefinition?  @relation("RoleHierarchy", fields: [parentRoleId], references: [id])
+  childRoles        RoleDefinition[] @relation("RoleHierarchy")
+  departmentOrTrack String?
+  specialization    String?
+  isSystem          Boolean          @default(false)
+  createdAt         DateTime         @default(now())
+
+  users User[]
+
+  @@index([parentRoleId])
+  @@index([basePermission])
+}
+
+model User {
+  id                 String          @id @default(cuid())
+  employeeCode       String          @unique
+  email              String          @unique
+  name               String
+  passwordHash       String
+  systemRole         SystemRole      @default(FACULTY)
+  roleDefinitionId   String?
+  roleDefinition     RoleDefinition? @relation(fields: [roleDefinitionId], references: [id])
+  specialization     String?
+  designation        String?
+  isActive           Boolean         @default(true)
+
+  // Capacity Configuration
+  dailyCapacityHours Float    @default(8.0)
+  // ISO weekday numbers: 1=Mon ... 7=Sun (default Mon-Fri)
+  workingDays        Int[]    @default([1, 2, 3, 4, 5])
+
+  // Primary Centre (used to resolve centre-specific holidays)
+  primaryCentreId    String?
+  primaryCentre      OrgUnit? @relation("PrimaryCentre", fields: [primaryCentreId], references: [id])
+
+  // Direct Reporting Line (Self-Relation)
+  managerId          String?
+  manager            User?    @relation("ReportingLine", fields: [managerId], references: [id])
+  directReports      User[]   @relation("ReportingLine")
+
+  // Matrix & Team Relations
+  ledOrgUnits        OrgUnit[]        @relation("OrgUnitLead")
+  memberships        TeamMembership[]
+  skills             UserSkill[]
+
+  // Workload, Leaves & Timesheets
+  assignedTasks        Task[]              @relation("TaskAssignee")
+  taskAssignments      TaskAssignee[]
+  createdTasks         Task[]              @relation("TaskCreator")
+  recommendedTasks     Task[]              @relation("TaskRecommendation")
+  approvedTasks        Task[]              @relation("TaskApprover")
+  pendingApprovalTasks Task[]              @relation("TaskPendingApprover")
+  autoApprovalRules  AutoApprovalRule[]  @relation("ManagerAutoApprovalRules")
+  leaves             Leave[]             @relation("UserLeaves")
+  approvedLeaves     Leave[]             @relation("LeaveApprover")
+  timesheets         Timesheet[]         @relation("UserTimesheets")
+  reviewedTimesheets Timesheet[]         @relation("TimesheetReviewer")
+
+  // Audit & Alerts
+  taskAuditLogs      TaskAuditLog[]
+  receivedAlerts     Alert[]             @relation("AlertRecipient")
+  subjectAlerts      Alert[]             @relation("AlertSubject")
+  actedAlerts        Alert[]             @relation("AlertActor")
+  escalatedAlerts    Alert[]             @relation("AlertEscalatedTo")
+
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([managerId])
+  @@index([primaryCentreId])
+  @@index([systemRole, isActive])
+}
+
+model OrgUnit {
+  id          String      @id @default(cuid())
+  code        String      @unique
+  name        String
+  type        OrgUnitType
+  description String?
+
+  // Recursive Tree: Organization -> Centre -> Department -> Team -> Sub-Team
+  parentId    String?
+  parent      OrgUnit?    @relation("OrgHierarchy", fields: [parentId], references: [id])
+  children    OrgUnit[]   @relation("OrgHierarchy")
+
+  // Matrix / Unit Lead
+  leadId      String?
+  lead        User?       @relation("OrgUnitLead", fields: [leadId], references: [id])
+
+  // Linked Records
+  centreUsers User[]           @relation("PrimaryCentre")
+  memberships TeamMembership[]
+  holidays    Holiday[]
+  tasks       Task[]
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([parentId])
+  @@index([type])
+}
+
+// Many-to-Many: Allows employees to belong to multiple teams with split allocation
+model TeamMembership {
+  id                String   @id @default(cuid())
+  userId            String
+  orgUnitId         String
+  allocationPercent Int      @default(100) // e.g., 60% Team A, 40% Team B
+  isPrimary         Boolean  @default(false)
+  roleInTeam        String   @default("Member")
+  joinedAt          DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orgUnit OrgUnit @relation(fields: [orgUnitId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, orgUnitId])
+  @@index([orgUnitId])
+}
+
+// ==========================================
+// SKILLS (FOR SMART TASK ASSIGNMENT)
+// ==========================================
+
+model Skill {
+  id          String      @id @default(cuid())
+  name        String      @unique
+  category    String      // e.g., "Engineering", "Design", "Operations", "Academics"
+  userSkills  UserSkill[]
+  taskSkills  TaskSkill[]
+}
+
+model UserSkill {
+  id          String @id @default(cuid())
+  userId      String
+  skillId     String
+  proficiency Int    @default(3) // 1 (Beginner) to 5 (Expert)
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  skill Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, skillId])
+  @@index([skillId, proficiency])
+}
+
+// ==========================================
+// CAPACITY: HOLIDAYS & LEAVES
+// ==========================================
+
+model Holiday {
+  id         String   @id @default(cuid())
+  name       String
+  date       DateTime @db.Date
+  isOptional Boolean  @default(false)
+
+  // Null = Organization-wide holiday; Set = Specific Centre holiday
+  orgUnitId  String?
+  orgUnit    OrgUnit? @relation(fields: [orgUnitId], references: [id], onDelete: Cascade)
+
+  createdAt  DateTime @default(now())
+
+  @@index([date, orgUnitId])
+}
+
+model Leave {
+  id           String      @id @default(cuid())
+  userId       String
+  type         LeaveType
+  startDate    DateTime    @db.Date
+  endDate      DateTime    @db.Date
+  hoursPerDay  Float       @default(8.0) // Supports half-day (4.0) or full-day (8.0)
+  reason       String?
+  status       LeaveStatus @default(PENDING)
+
+  approvedById String?
+  approvedAt   DateTime?
+
+  user       User  @relation("UserLeaves", fields: [userId], references: [id], onDelete: Cascade)
+  approvedBy User? @relation("LeaveApprover", fields: [approvedById], references: [id])
+
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([userId, status, startDate, endDate])
+}
+
+// ==========================================
+// TASKS, SMART ASSIGNMENT & AUDIT HISTORY
+// ==========================================
+
+model Task {
+  id                      String             @id @default(cuid())
+  code                    String             @unique // e.g., "IOI-1042"
+  title                   String
+  description             String?
+  status                  TaskStatus         @default(TODO)
+  priority                TaskPriority       @default(MEDIUM)
+  taskType                TaskType           @default(OTHERS)
+  approvalStatus          TaskApprovalStatus @default(APPROVED)
+  requiresManagerApproval Boolean            @default(false)
+  pendingApproverId       String?
+  pendingApprover         User?              @relation("TaskPendingApprover", fields: [pendingApproverId], references: [id])
+  criticalJustification   String?
+
+  estimatedHours    Float
+  startDate         DateTime     @db.Date
+  dueDate           DateTime     @db.Date
+  completedAt       DateTime?
+
+  // Ownership & Context
+  orgUnitId         String
+  orgUnit           OrgUnit      @relation(fields: [orgUnitId], references: [id])
+
+  assigneeId        String?
+  assignee          User?        @relation("TaskAssignee", fields: [assigneeId], references: [id])
+
+  creatorId         String
+  creator           User         @relation("TaskCreator", fields: [creatorId], references: [id])
+
+  approvedById      String?
+  approvedBy        User?        @relation("TaskApprover", fields: [approvedById], references: [id])
+  approvedAt        DateTime?
+
+  // Smart Assignment Audit
+  wasRecommended    Boolean      @default(false)
+  recommendedUserId String?
+  recommendedUser   User?        @relation("TaskRecommendation", fields: [recommendedUserId], references: [id])
+  overrideReason    String?
+
+  assignees         TaskAssignee[]
+  requiredSkills    TaskSkill[]
+  timesheets        Timesheet[]
+  auditLogs         TaskAuditLog[]
+  alerts            Alert[]
+
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  @@index([assigneeId, status])
+  @@index([orgUnitId, status])
+  @@index([dueDate, status])
+  @@index([approvalStatus, status])
+  @@index([pendingApproverId, approvalStatus])
+}
+
+model AutoApprovalRule {
+  id          String   @id @default(cuid())
+  managerId   String
+  taskType    TaskType
+  autoApprove Boolean  @default(false)
+  updatedAt   DateTime @updatedAt
+
+  manager User @relation("ManagerAutoApprovalRules", fields: [managerId], references: [id], onDelete: Cascade)
+
+  @@unique([managerId, taskType])
+}
+
+model TaskAssignee {
+  id             String   @id @default(cuid())
+  taskId         String
+  userId         String
+  allocatedHours Float
+  assignedAt     DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, userId])
+  @@index([userId])
+}
+
+model TaskSkill {
+  id             String @id @default(cuid())
+  taskId         String
+  skillId        String
+  minProficiency Int    @default(2) // 1-5 scale
+
+  task  Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  skill Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, skillId])
+}
+
+model TaskAuditLog {
+  id        String   @id @default(cuid())
+  taskId    String
+  actorId   String
+  action    String   // e.g., "CREATED", "STATUS_CHANGED", "ASSIGNED", "SMART_OVERRIDE"
+  fromValue Json?
+  toValue   Json?
+  note      String?
+  createdAt DateTime @default(now())
+
+  task  Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actor User @relation(fields: [actorId], references: [id])
+
+  @@index([taskId, createdAt])
+}
+
+// ==========================================
+// TIMESHEETS & APPROVAL WORKFLOW
+// ==========================================
+
+model Timesheet {
+  id              String          @id @default(cuid())
+  userId          String
+  taskId          String
+  workDate        DateTime        @db.Date
+  hoursLogged     Float
+  notes           String?
+  status          TimesheetStatus @default(DRAFT)
+
+  submittedAt     DateTime?
+  reviewedById    String?
+  reviewedAt      DateTime?
+  rejectionReason String?
+
+  user       User  @relation("UserTimesheets", fields: [userId], references: [id], onDelete: Cascade)
+  task       Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  reviewedBy User? @relation("TimesheetReviewer", fields: [reviewedById], references: [id])
+
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([userId, taskId, workDate])
+  @@index([userId, workDate])
+  @@index([status])
+}
+
+// ==========================================
+// OVERLOAD & DEADLINE ALERTS
+// ==========================================
+
+model Alert {
+  id                String        @id @default(cuid())
+  type              AlertType
+  severity          AlertSeverity @default(WARNING)
+  title             String
+  message           String
+  justification     String?
+  isRead            Boolean       @default(false)
+  isResolved        Boolean       @default(false)
+  resolvedAt        DateTime?
+
+  // Manager / Lead receiving the alert
+  targetUserId      String
+  targetUser        User          @relation("AlertRecipient", fields: [targetUserId], references: [id], onDelete: Cascade)
+
+  // Actor who triggered the alert (e.g. Manager creating a 24h critical task)
+  actorId           String?
+  actor             User?         @relation("AlertActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  // Upward escalation recipient (for Level-2 escalations)
+  escalatedToUserId String?
+  escalatedToUser   User?         @relation("AlertEscalatedTo", fields: [escalatedToUserId], references: [id], onDelete: SetNull)
+
+  // Overloaded employee (if applicable)
+  affectedUserId    String?
+  affectedUser      User?         @relation("AlertSubject", fields: [affectedUserId], references: [id], onDelete: SetNull)
+
+  // At-risk or overdue task (if applicable)
+  taskId            String?
+  task              Task?         @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  createdAt         DateTime      @default(now())
+
+  @@index([targetUserId, isRead, isResolved])
+  @@index([type, isResolved])
+}
