@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { SystemRole, TaskStatus } from "@prisma/client";
 import { z } from "zod";
+import { isAcademicHead, isManagerialRole } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
-import { requireAuth } from "@/lib/rbac";
+import { getAccessibleUserIds, requireAuth } from "@/lib/rbac";
+import { canManageMemberEmail } from "@/lib/skills-auth";
 
 const membershipUpdateSchema = z.object({
   orgUnitId: z.string().min(1),
@@ -11,14 +13,20 @@ const membershipUpdateSchema = z.object({
   roleInTeam: z.string().trim().min(1).max(80).optional().default("Member"),
 });
 
+const nullablePatchEmailSchema = z
+  .string()
+  .trim()
+  .transform((v) => (v === "" ? null : v.toLowerCase()))
+  .refine(
+    (v) => v === null || /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v),
+    "Please enter a valid email address"
+  )
+  .nullable()
+  .optional();
+
 const patchUserSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
-  email: z
-    .string()
-    .trim()
-    .email()
-    .transform((v) => v.toLowerCase())
-    .optional(),
+  email: nullablePatchEmailSchema,
   systemRole: z.nativeEnum(SystemRole).optional(),
   roleDefinitionId: z.string().min(1).nullable().optional(),
   specialization: z.string().trim().max(150).nullable().optional(),
@@ -55,8 +63,17 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const auth = await requireAuth([SystemRole.ACADEMIC_HEAD]);
+  const auth = await requireAuth();
   if (auth.error) return auth.error;
+
+  const isHead = isAcademicHead(auth.user.systemRole);
+  const isManager = isManagerialRole(auth.user.systemRole);
+  if (!isHead && !isManager) {
+    return NextResponse.json(
+      { error: "Forbidden: only Academic Head or Managers can update member settings" },
+      { status: 403 }
+    );
+  }
 
   const { id } = await context.params;
   const body = await request.json().catch(() => null);
@@ -74,6 +91,44 @@ export async function PATCH(
   }
 
   const data = parsed.data;
+
+  if (!isHead) {
+    const hasRestrictedFields =
+      data.name !== undefined ||
+      data.systemRole !== undefined ||
+      data.roleDefinitionId !== undefined ||
+      data.specialization !== undefined ||
+      data.designation !== undefined ||
+      data.dailyCapacityHours !== undefined ||
+      data.workingDays !== undefined ||
+      data.primaryCentreId !== undefined ||
+      data.managerId !== undefined ||
+      data.isActive !== undefined ||
+      data.memberships !== undefined;
+    if (hasRestrictedFields || data.email === undefined) {
+      return NextResponse.json(
+        { error: "Forbidden: managers can only update work email addresses for scoped members" },
+        { status: 403 }
+      );
+    }
+
+    const accessibleIds = await getAccessibleUserIds(auth.user.id);
+    const canEditEmail = canManageMemberEmail(
+      { id: auth.user.id, systemRole: auth.user.systemRole },
+      {
+        id: existing.id,
+        systemRole: existing.systemRole,
+        managerId: existing.managerId,
+      },
+      accessibleIds
+    );
+    if (!canEditEmail) {
+      return NextResponse.json(
+        { error: "Forbidden: target member is outside your reporting scope" },
+        { status: 403 }
+      );
+    }
+  }
 
   if (data.email && data.email !== existing.email) {
     const dup = await prisma.user.findUnique({

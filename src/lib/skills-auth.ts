@@ -65,3 +65,42 @@ export function canManageUserSkills(
 
   return allowedSet.has(targetUser.id);
 }
+
+/**
+ * Evaluates whether `actor` may update or clear `targetUser`'s work email:
+ * - `ACADEMIC_HEAD`: allowed for all users.
+ * - `DIRECTOR` / `HOD`: allowed for self, direct reports, or lower-tier subordinates
+ *   in `accessibleUserIds`.
+ */
+export function canManageMemberEmail(
+  actor: SkillManageActor,
+  targetUser: SkillManageTarget,
+  accessibleUserIds?: Set<string> | string[]
+): boolean {
+  if (actor.systemRole === "ACADEMIC_HEAD") {
+    return true;
+  }
+
+  if (!isManagerialRole(actor.systemRole)) {
+    return false;
+  }
+
+  if (targetUser.id === actor.id || targetUser.managerId === actor.id) {
+    return true;
+  }
+
+  if (SKILL_ROLE_RANK[targetUser.systemRole] <= SKILL_ROLE_RANK[actor.systemRole]) {
+    return false;
+  }
+
+  if (!accessibleUserIds) {
+    return false;
+  }
+
+  const allowedSet =
+    accessibleUserIds instanceof Set
+      ? accessibleUserIds
+      : new Set(accessibleUserIds);
+
+  return allowedSet.has(targetUser.id);
+}

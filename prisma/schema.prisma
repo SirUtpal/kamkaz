@@ -128,7 +128,7 @@ model RoleDefinition {
 model User {
   id                 String          @id @default(cuid())
   employeeCode       String          @unique
-  email              String          @unique
+  email              String?         @unique
   name               String
   passwordHash       String
   systemRole         SystemRole      @default(FACULTY)

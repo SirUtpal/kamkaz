@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SystemRole } from "@prisma/client";
-import { canManageUserSkills } from "./skills-auth";
+import { canManageMemberEmail, canManageUserSkills } from "./skills-auth";
 
 const ACADEMIC_HEAD = {
   id: "u-head",
@@ -104,6 +104,20 @@ describe("Phase 12 — User Skill Management Permissions", () => {
     // Contributor roles cannot edit peer or any other user's skills
     expect(
       canManageUserSkills(FACULTY_PY_LKO, FACULTY_DSA_LKO, [FACULTY_PY_LKO.id])
+    ).toBe(false);
+  });
+
+  it("allows Academic Head and Managers to edit/clear scoped emails while blocking peers and upward edits", () => {
+    const hodScope = [HOD_LKO.id, FACULTY_PY_LKO.id, FACULTY_DSA_LKO.id];
+    expect(canManageMemberEmail(ACADEMIC_HEAD, FACULTY_NOI)).toBe(true);
+    expect(canManageMemberEmail(HOD_LKO, FACULTY_PY_LKO, hodScope)).toBe(true);
+    expect(canManageMemberEmail(HOD_LKO, HOD_LKO, hodScope)).toBe(true);
+    expect(canManageMemberEmail(HOD_LKO, DIRECTOR_LKO, hodScope)).toBe(false);
+    expect(
+      canManageMemberEmail(HOD_LKO, COORD_LKO, [HOD_LKO.id, COORD_LKO.id])
+    ).toBe(false);
+    expect(
+      canManageMemberEmail(FACULTY_PY_LKO, FACULTY_PY_LKO, [FACULTY_PY_LKO.id])
     ).toBe(false);
   });
 });

@@ -34,7 +34,7 @@ import { Separator } from "@/components/ui/separator";
 interface SwitcherUserRecord {
   id: string;
   employeeCode: string;
-  email: string;
+  email: string | null;
   name: string;
   systemRole: SystemRole;
   roleDefinition: {
@@ -71,7 +71,7 @@ function getRoleOrderWeight(u: SwitcherUserRecord): number {
 export interface AppShellUser {
   id: string;
   name: string;
-  email: string;
+  email: string | null;
   employeeCode: string;
   role: SystemRole;
   roleDefinitionName?: string | null;
@@ -285,7 +285,7 @@ export function AppShell({
       if (q) {
         const hay = [
           u.name,
-          u.email,
+          u.email ?? "",
           u.employeeCode,
           u.specialization ?? "",
           u.designation ?? "",
@@ -479,7 +479,7 @@ export function AppShell({
                 )}
               </div>
               <p className="text-xs text-slate-500 truncate tabular-nums">
-                {user.employeeCode} · {user.specialization ?? user.designation ?? user.email}
+                {user.employeeCode} · {user.specialization ?? user.designation ?? user.email ?? "No email"}
               </p>
             </div>
           </div>

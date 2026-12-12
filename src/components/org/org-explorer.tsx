@@ -12,6 +12,7 @@ import {
   Clock,
   FolderTree,
   Layers,
+  Mail,
   MapPin,
   Pencil,
   Plus,
@@ -32,7 +33,7 @@ import {
   SYSTEM_ROLE_BADGE_STYLES,
   SYSTEM_ROLE_LABELS,
 } from "@/lib/permissions";
-import { canManageUserSkills } from "@/lib/skills-auth";
+import { canManageMemberEmail, canManageUserSkills } from "@/lib/skills-auth";
 import {
   AddOrgUnitModal,
   CreateRoleModal,
@@ -892,6 +893,17 @@ export function OrgExplorerClient({
                                   },
                                   accessibleUserIds
                                 );
+                              const canEditEmailRow =
+                                Boolean(dirUser) &&
+                                canManageMemberEmail(
+                                  { id: currentUserId, systemRole: userRole },
+                                  {
+                                    id: m.userId,
+                                    systemRole: m.role,
+                                    managerId: dirUser?.managerId ?? null,
+                                  },
+                                  accessibleUserIds
+                                );
 
                               return (
                                 <TableRow key={m.userId}>
@@ -909,6 +921,19 @@ export function OrgExplorerClient({
                                       {m.employeeCode} ·{" "}
                                       {m.designation ?? m.primaryCentreName ?? "PW-IOI"}
                                     </div>
+                                    {dirUser && (
+                                      <div className="text-[10px] mt-0.5">
+                                        {dirUser.email ? (
+                                          <span className="text-slate-500 font-mono">
+                                            {dirUser.email}
+                                          </span>
+                                        ) : (
+                                          <span className="inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 font-medium text-amber-800 border border-amber-200">
+                                            No email configured
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
                                     {m.managerName && (
                                       <div className="text-[10px] text-[#0F766E] font-medium">
                                         Reports to: {m.managerName}
@@ -1031,12 +1056,13 @@ export function OrgExplorerClient({
                                               Skills
                                             </Button>
                                           )}
-                                          {canManageMembers && (
+                                          {canManageMembers ? (
                                             <Button
                                               type="button"
                                               variant="ghost"
                                               size="sm"
                                               aria-label={`Edit ${m.name}`}
+                                              data-testid={`edit-member-${m.employeeCode}`}
                                               onClick={() =>
                                                 setEditingMember(dirUser)
                                               }
@@ -1044,7 +1070,22 @@ export function OrgExplorerClient({
                                             >
                                               <Pencil className="h-3.5 w-3.5" />
                                             </Button>
-                                          )}
+                                          ) : canEditEmailRow ? (
+                                            <Button
+                                              type="button"
+                                              variant="outline"
+                                              size="sm"
+                                              aria-label={`Edit email for ${m.name}`}
+                                              data-testid={`edit-email-${m.employeeCode}`}
+                                              onClick={() =>
+                                                setEditingMember(dirUser)
+                                              }
+                                              className="h-7 px-2 text-[11px] gap-1 text-slate-700 border-slate-200 hover:bg-slate-50"
+                                            >
+                                              <Mail className="h-3 w-3" />
+                                              Email
+                                            </Button>
+                                          ) : null}
                                           {canModifyRow && (
                                             <Button
                                               type="button"
@@ -1102,6 +1143,15 @@ export function OrgExplorerClient({
                               },
                               accessibleUserIds
                             );
+                            const canEditEmailDir = canManageMemberEmail(
+                              { id: currentUserId, systemRole: userRole },
+                              {
+                                id: u.id,
+                                systemRole: u.systemRole,
+                                managerId: u.managerId,
+                              },
+                              accessibleUserIds
+                            );
                             return (
                               <TableRow key={u.id}>
                                 <TableCell>
@@ -1117,6 +1167,17 @@ export function OrgExplorerClient({
                                     {u.roleDefinition?.name ??
                                       u.designation ??
                                       SYSTEM_ROLE_LABELS[u.systemRole]}
+                                  </div>
+                                  <div className="text-[10px] mt-0.5">
+                                    {u.email ? (
+                                      <span className="text-slate-500 font-mono">
+                                        {u.email}
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 font-medium text-amber-800 border border-amber-200">
+                                        No email configured
+                                      </span>
+                                    )}
                                   </div>
                                   {u.specialization && (
                                     <div className="text-[10px] text-[#0F766E] font-medium">
@@ -1182,18 +1243,32 @@ export function OrgExplorerClient({
                                           Skills
                                         </Button>
                                       )}
-                                      {canManageMembers && (
+                                      {canManageMembers ? (
                                         <Button
                                           type="button"
                                           variant="ghost"
                                           size="sm"
                                           aria-label={`Edit ${u.name}`}
+                                          data-testid={`dir-edit-member-${u.employeeCode}`}
                                           onClick={() => setEditingMember(u)}
                                           className="h-7 px-2 text-xs"
                                         >
                                           <Pencil className="h-3.5 w-3.5" />
                                         </Button>
-                                      )}
+                                      ) : canEditEmailDir ? (
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          aria-label={`Edit email for ${u.name}`}
+                                          data-testid={`dir-edit-email-${u.employeeCode}`}
+                                          onClick={() => setEditingMember(u)}
+                                          className="h-7 px-2 text-[11px] gap-1"
+                                        >
+                                          <Mail className="h-3 w-3" />
+                                          Email
+                                        </Button>
+                                      ) : null}
                                       {canModify && (
                                         <Button
                                           type="button"
@@ -1409,9 +1484,20 @@ export function OrgExplorerClient({
         />
       )}
 
-      {editingMember && canManageMembers && (
+      {editingMember &&
+        (canManageMembers ||
+          canManageMemberEmail(
+            { id: currentUserId, systemRole: userRole },
+            {
+              id: editingMember.id,
+              systemRole: editingMember.systemRole,
+              managerId: editingMember.managerId,
+            },
+            accessibleUserIds
+          )) && (
         <MemberFormModal
           mode="edit"
+          emailOnly={!canManageMembers}
           initialUser={editingMember}
           defaultOrgUnitId={selectedNode?.id ?? flatUnits[0]?.id ?? ""}
           flatUnits={flatUnits}
@@ -1420,11 +1506,15 @@ export function OrgExplorerClient({
           roleDefinitions={roleDefinitions}
           actorRole={userRole}
           onClose={() => setEditingMember(null)}
-          onSaved={async () => {
+          onSaved={async (saved) => {
             setEditingMember(null);
             setFeedback({
               kind: "success",
-              message: "Member details and allocations updated.",
+              message: saved
+                ? saved.email
+                  ? `Updated ${saved.name} (${saved.email}).`
+                  : `Cleared email for ${saved.name}. Task assignments to them will trigger EMAIL_NOT_FOUND.`
+                : "Member details and allocations updated.",
             });
             await refreshAll();
           }}

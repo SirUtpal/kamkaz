@@ -13,9 +13,21 @@ const membershipInputSchema = z.object({
   roleInTeam: z.string().trim().min(1).max(80).optional().default("Member"),
 });
 
+const nullableEmailSchema = z
+  .string()
+  .trim()
+  .transform((v) => (v === "" ? null : v.toLowerCase()))
+  .refine(
+    (v) => v === null || /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v),
+    "Please enter a valid email address"
+  )
+  .nullable()
+  .optional()
+  .default(null);
+
 const createUserSchema = z.object({
   name: z.string().trim().min(2, "Name must be at least 2 characters").max(120),
-  email: z.string().trim().email("Valid email is required").transform((v) => v.toLowerCase()),
+  email: nullableEmailSchema,
   password: z.string().min(6, "Password must be at least 6 characters").optional().default("Password123!"),
   employeeCode: z
     .string()
@@ -152,15 +164,17 @@ export async function POST(request: Request) {
   }
 
   const data = parsed.data;
-  const existingEmail = await prisma.user.findUnique({
-    where: { email: data.email },
-    select: { id: true },
-  });
-  if (existingEmail) {
-    return NextResponse.json(
-      { error: `Email '${data.email}' is already registered` },
-      { status: 409 }
-    );
+  if (data.email) {
+    const existingEmail = await prisma.user.findUnique({
+      where: { email: data.email },
+      select: { id: true },
+    });
+    if (existingEmail) {
+      return NextResponse.json(
+        { error: `Email '${data.email}' is already registered` },
+        { status: 409 }
+      );
+    }
   }
 
   // Validate memberships total <= 100 or unique orgUnits

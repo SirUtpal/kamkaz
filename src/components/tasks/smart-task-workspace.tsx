@@ -35,6 +35,12 @@ import {
   CriticalTaskPopup,
   type CriticalPopupPayload,
 } from "@/components/tasks/critical-task-popup";
+import {
+  buildEmailToastItems,
+  EmailNotificationInlineBanner,
+  EmailNotificationToastStack,
+  type EmailToastItem,
+} from "@/components/tasks/email-notification-toast";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -156,6 +162,7 @@ export function SmartTaskWorkspaceClient({
   } | null>(null);
   const [criticalPopupData, setCriticalPopupData] =
     useState<CriticalPopupPayload | null>(null);
+  const [emailToasts, setEmailToasts] = useState<EmailToastItem[]>([]);
   const [showEscalationModal, setShowEscalationModal] = useState(false);
   const [criticalJustification, setCriticalJustification] = useState("");
   const [escalationModalError, setEscalationModalError] = useState<
@@ -458,6 +465,11 @@ export function SmartTaskWorkspaceClient({
         approvalStatus: data.task.approvalStatus,
       });
 
+      const nextToasts = buildEmailToastItems(data.task.code, data);
+      if (nextToasts.length > 0) {
+        setEmailToasts(nextToasts);
+      }
+
       if (
         data.autoCritical ||
         (Array.isArray(data.notifiedUsers) && data.notifiedUsers.length > 0)
@@ -576,6 +588,11 @@ export function SmartTaskWorkspaceClient({
           </div>
         </div>
       )}
+
+      <EmailNotificationInlineBanner
+        items={emailToasts}
+        onDismissAll={() => setEmailToasts([])}
+      />
 
       {/* Natural Language Prompt Input */}
       <Card className="border-teal-200 bg-linear-to-br from-teal-50/55 via-white to-white shadow-xs">
@@ -1386,6 +1403,12 @@ export function SmartTaskWorkspaceClient({
       <CriticalTaskPopup
         data={criticalPopupData}
         onClose={() => setCriticalPopupData(null)}
+      />
+      <EmailNotificationToastStack
+        items={emailToasts}
+        onDismiss={(id) =>
+          setEmailToasts((prev) => prev.filter((item) => item.id !== id))
+        }
       />
     </div>
   );

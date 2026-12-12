@@ -11,6 +11,10 @@ import {
 } from "@prisma/client";
 import { z } from "zod";
 import { parseDateParam } from "@/lib/capacity";
+import {
+  sendTaskAssignmentInvite,
+  summarizeEmailNotifications,
+} from "@/lib/mailer";
 import { isContributorOnlyRole } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import {
@@ -337,6 +341,7 @@ export async function POST(request: Request) {
           id: true,
           employeeCode: true,
           name: true,
+          email: true,
           systemRole: true,
           designation: true,
           managerId: true,
@@ -748,6 +753,35 @@ export async function POST(request: Request) {
     });
   });
 
+  const emailNotifications = await Promise.all(
+    selectedAssigneeUsers.map((assignee) =>
+      sendTaskAssignmentInvite({
+        task: {
+          id: created.id,
+          code: created.code,
+          title: created.title,
+          description: created.description,
+          taskType: created.taskType,
+          priority: created.priority,
+          estimatedHours: created.estimatedHours,
+          dueDate: created.dueDate,
+        },
+        creator: {
+          id: auth.user.id,
+          name: actorMeta?.name ?? auth.user.name,
+          role: auth.user.systemRole,
+          email: actorMeta?.email ?? auth.user.email ?? null,
+        },
+        assignee: {
+          id: assignee.id,
+          name: assignee.name,
+          email: assignee.email,
+        },
+      })
+    )
+  );
+  const emailNotification = summarizeEmailNotifications(emailNotifications);
+
   return NextResponse.json(
     {
       task: created,
@@ -757,6 +791,8 @@ export async function POST(request: Request) {
         ? toNotifiedUserSummary(coordClassEval.hodApprover)
         : null,
       notifiedUsers: sameDayEscalationTargets.map(toNotifiedUserSummary),
+      emailNotification,
+      emailNotifications,
     },
     { status: 201 }
   );

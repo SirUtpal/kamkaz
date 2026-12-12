@@ -35,7 +35,7 @@ export interface RoleDefinitionRecord {
 export interface DirectoryUserRecord {
   id: string;
   employeeCode: string;
-  email: string;
+  email: string | null;
   name: string;
   systemRole: SystemRole;
   roleDefinitionId: string | null;
@@ -820,6 +820,7 @@ interface MembershipDraftRow {
 
 export function MemberFormModal({
   mode,
+  emailOnly = false,
   initialUser,
   defaultOrgUnitId,
   flatUnits,
@@ -831,6 +832,7 @@ export function MemberFormModal({
   onSaved,
 }: {
   mode: "create" | "edit";
+  emailOnly?: boolean;
   initialUser?: DirectoryUserRecord | null;
   defaultOrgUnitId: string;
   flatUnits: OrgUnitCapacityNode[];
@@ -845,7 +847,7 @@ export function MemberFormModal({
   roleDefinitions: RoleDefinitionRecord[];
   actorRole: SystemRole;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (saved?: { name: string; email: string | null }) => void;
 }) {
   const [name, setName] = useState(initialUser?.name ?? "");
   const [email, setEmail] = useState(initialUser?.email ?? "");
@@ -937,19 +939,22 @@ export function MemberFormModal({
     setError(null);
     setSaving(true);
     try {
-      const payload = {
-        name,
-        email,
-        ...(mode === "create" ? { password } : {}),
-        systemRole,
-        roleDefinitionId: roleDefinitionId || null,
-        specialization: specialization.trim() || null,
-        designation: designation.trim() || null,
-        dailyCapacityHours: Number(dailyCapacityHours),
-        primaryCentreId: primaryCentreId || null,
-        managerId: managerId || null,
-        memberships,
-      };
+      const normalizedEmail = email.trim() || null;
+      const payload = emailOnly
+        ? { email: normalizedEmail }
+        : {
+            name,
+            email: normalizedEmail,
+            ...(mode === "create" ? { password } : {}),
+            systemRole,
+            roleDefinitionId: roleDefinitionId || null,
+            specialization: specialization.trim() || null,
+            designation: designation.trim() || null,
+            dailyCapacityHours: Number(dailyCapacityHours),
+            primaryCentreId: primaryCentreId || null,
+            managerId: managerId || null,
+            memberships,
+          };
 
       const res = await fetch(
         mode === "create" ? "/api/users" : `/api/users/${initialUser!.id}`,
@@ -964,7 +969,10 @@ export function MemberFormModal({
         setError(data.error ?? "Failed to save member");
         return;
       }
-      onSaved();
+      onSaved({
+        name: data.user?.name ?? (name || initialUser?.name || "Member"),
+        email: data.user?.email ?? normalizedEmail,
+      });
     } catch {
       setError("Network error saving member");
     } finally {
@@ -985,11 +993,14 @@ export function MemberFormModal({
             <CardTitle className="text-base font-semibold">
               {mode === "create"
                 ? "Add Member"
-                : `Edit Member — ${initialUser?.name}`}
+                : emailOnly
+                  ? `Edit Email — ${initialUser?.name}`
+                  : `Edit Member — ${initialUser?.name}`}
             </CardTitle>
             <CardDescription className="text-xs">
-              Configure profile, reporting line (HOD / Centre Director), and
-              vertical allocations
+              {emailOnly
+                ? "Update or clear work email for task assignment emails and Google Calendar RSVP invites"
+                : "Configure profile, work email, reporting line (HOD / Centre Director), and vertical allocations"}
             </CardDescription>
           </div>
           <button
@@ -1013,37 +1024,54 @@ export function MemberFormModal({
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Full Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  aria-label="Member Name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Aarav Verma"
-                  className="w-full rounded-md border border-slate-200 px-2.5 py-1.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Work Email
-                </label>
+              {!emailOnly && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Full Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    aria-label="Member Name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Aarav Verma"
+                    className="w-full rounded-md border border-slate-200 px-2.5 py-1.5 text-sm"
+                  />
+                </div>
+              )}
+              <div className={emailOnly ? "sm:col-span-2" : ""}>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Work Email (Optional)
+                  </label>
+                  {email.trim() !== "" && (
+                    <button
+                      type="button"
+                      data-testid="clear-member-email-btn"
+                      onClick={() => setEmail("")}
+                      className="text-[11px] font-medium text-rose-600 hover:text-rose-700 hover:underline cursor-pointer"
+                    >
+                      Clear Email
+                    </button>
+                  )}
+                </div>
                 <input
                   type="email"
-                  required
                   aria-label="Member Email"
+                  data-testid="member-email-input"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="aarav.verma@pwioi.edu"
+                  placeholder="Leave blank to test 'Email not found'"
                   className="w-full rounded-md border border-slate-200 px-2.5 py-1.5 text-sm"
                 />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Leave blank to trigger &ldquo;Email not found&rdquo; warning when assigning tasks.
+                </p>
               </div>
             </div>
 
-            {mode === "create" && (
+            {!emailOnly && mode === "create" && (
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Initial Password
@@ -1059,6 +1087,8 @@ export function MemberFormModal({
               </div>
             )}
 
+            {!emailOnly && (
+              <>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -1298,6 +1328,8 @@ export function MemberFormModal({
                 </div>
               )}
             </div>
+              </>
+            )}
 
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <Button type="button" variant="outline" size="sm" onClick={onClose}>
@@ -1307,13 +1339,16 @@ export function MemberFormModal({
                 type="submit"
                 size="sm"
                 disabled={saving}
+                data-testid="save-member-btn"
                 className="bg-[#0F766E] hover:bg-[#115E59] text-white"
               >
                 {saving
                   ? "Saving..."
                   : mode === "create"
                     ? "Add Member"
-                    : "Save Member"}
+                    : emailOnly
+                      ? "Save Email"
+                      : "Save Member"}
               </Button>
             </div>
           </form>
