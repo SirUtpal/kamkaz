@@ -5,14 +5,15 @@
   "scripts": {
     "dev": "next dev --webpack",
     "build": "prisma generate && next build --webpack",
-    "vercel-build": "prisma generate && prisma migrate deploy && npm run db:seed && next build --webpack",
+    "vercel-build": "prisma generate && prisma migrate deploy && npm run db:seed && npm run seed:demo:build && next build --webpack",
     "start": "next start",
     "postinstall": "prisma generate",
     "lint": "eslint",
     "test": "vitest run",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
-    "seed:demo": "tsx prisma/seed-demo.ts"
+    "seed:demo": "tsx prisma/seed-demo.ts",
+    "seed:demo:build": "tsx prisma/seed-demo.ts --on-build"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

@@ -140,6 +140,23 @@ async function main() {
   const lkoHolidayDate =
     formatIsoDate(todayUtc) === formatIsoDate(thisFri) ? thisThu : thisFri;
 
+  const isOnBuild = process.argv.includes("--on-build");
+  if (isOnBuild) {
+    if (process.env.VERCEL_SEED_DEMO === "false") {
+      console.log("Skipping seed:demo --on-build (VERCEL_SEED_DEMO=false).");
+      return;
+    }
+    const existingDemoCount = await prisma.task.count({
+      where: { id: { startsWith: DEMO_PREFIX } },
+    });
+    if (existingDemoCount > 0 && process.env.VERCEL_SEED_DEMO !== "true") {
+      console.log(
+        `Skipping seed:demo --on-build (${existingDemoCount} demo tasks already exist).`
+      );
+      return;
+    }
+  }
+
   console.log(
     `Seeding KamKaz demo operations dataset (${formatIsoDate(thisMon)}..${formatIsoDate(nextFri)}) without touching Users/Roles/OrgUnits...`
   );
